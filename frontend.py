@@ -4,10 +4,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
 import av
 import cv2
 import streamlit as st
-from streamlit_webrtc import WebRtcMode, webrtc_streamer
+from streamlit_webrtc import RTCConfiguration, WebRtcMode, webrtc_streamer
 
 from blink_detector import BlinkDetector
 from blink_rate import BlinkRateEngine
@@ -17,6 +18,14 @@ from main import draw_overlay
 
 
 OUTPUT_DIR = Path("output")
+rtc_configuration = RTCConfiguration(
+    {
+        "iceServers": [
+            {"urls": ["stun:stun.l.google.com:19302"]},
+            {"urls": ["stun:stun1.l.google.com:19302"]},
+        ]
+    }
+)
 
 
 class MonitoringSession:
@@ -241,9 +250,7 @@ if not session.is_finished:
         video_frame_callback=session.video_frame_callback,
         media_stream_constraints={"video": True, "audio": False},
         async_processing=True,
-        rtc_configuration={
-            "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
-        },
+        rtc_configuration=rtc_configuration,
     )
 else:
     webrtc_context = None

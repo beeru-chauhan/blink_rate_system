@@ -1,13 +1,3 @@
-<<<<<<< HEAD
-"""Streamlit interface for the live blink-monitoring backend."""
-
-import threading
-import time
-from pathlib import Path
-
-import cv2
-import streamlit as st
-=======
 """Streamlit interface for browser-based blink monitoring."""
 
 import threading
@@ -19,7 +9,6 @@ import av
 import cv2
 import streamlit as st
 from streamlit_webrtc import WebRtcMode, webrtc_streamer
->>>>>>> clean-main
 
 from blink_detector import BlinkDetector
 from blink_rate import BlinkRateEngine

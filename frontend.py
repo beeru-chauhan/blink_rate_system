@@ -1,9 +1,11 @@
 """Streamlit interface for browser-based blink monitoring."""
 
+import os
 import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import av
 import cv2
@@ -18,14 +20,101 @@ from main import draw_overlay
 
 
 OUTPUT_DIR = Path("output")
-rtc_configuration = RTCConfiguration(
-    {
-        "iceServers": [
-            {"urls": ["stun:stun.l.google.com:19302"]},
-            {"urls": ["stun:stun1.l.google.com:19302"]},
-        ]
-    }
-)
+
+
+def _setting_with_env_fallback(
+    secret_value: object,
+    name: str,
+) -> object | None:
+    if isinstance(secret_value, str):
+        if secret_value.strip():
+            return secret_value
+    elif isinstance(secret_value, (list, tuple)) and secret_value:
+        return secret_value
+    return os.getenv(name)
+
+
+def _parse_turn_urls(value: object) -> list[str]:
+    if isinstance(value, str):
+        candidates: list[object] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        candidates = value
+    else:
+        return []
+
+    urls: list[str] = []
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+        url = candidate.strip()
+        if not url or any(character.isspace() for character in url):
+            continue
+
+        parsed_url = urlsplit(url)
+        if parsed_url.scheme.lower() not in ("turn", "turns"):
+            continue
+        endpoint = parsed_url.netloc or parsed_url.path.split("?", 1)[0]
+        try:
+            parsed_endpoint = urlsplit(f"//{endpoint}")
+            if parsed_endpoint.hostname is None:
+                continue
+            parsed_endpoint.port
+        except ValueError:
+            continue
+        urls.append(url)
+    return urls
+
+
+def _create_rtc_configuration() -> RTCConfiguration:
+    secret_values: dict[str, object] = {}
+    try:
+        if st.secrets.load_if_toml_exists():
+            secret_values = {
+                name: st.secrets.get(name)
+                for name in ("TURN_URLS", "TURN_USERNAME", "TURN_CREDENTIAL")
+            }
+    except (FileNotFoundError, KeyError):
+        pass
+
+    ice_servers = [
+        {"urls": ["stun:stun.l.google.com:19302"]},
+        {"urls": ["stun:stun1.l.google.com:19302"]},
+    ]
+    turn_urls_setting = _setting_with_env_fallback(
+        secret_values.get("TURN_URLS"),
+        "TURN_URLS",
+    )
+    turn_urls = _parse_turn_urls(turn_urls_setting)
+    if not turn_urls:
+        turn_urls = _parse_turn_urls(os.getenv("TURN_URLS"))
+    turn_username = _setting_with_env_fallback(
+        secret_values.get("TURN_USERNAME"),
+        "TURN_USERNAME",
+    )
+    turn_credential = _setting_with_env_fallback(
+        secret_values.get("TURN_CREDENTIAL"),
+        "TURN_CREDENTIAL",
+    )
+    if not isinstance(turn_username, str) or not turn_username.strip():
+        turn_username = os.getenv("TURN_USERNAME")
+    if not isinstance(turn_credential, str) or not turn_credential.strip():
+        turn_credential = os.getenv("TURN_CREDENTIAL")
+    if (
+        turn_urls
+        and isinstance(turn_username, str)
+        and turn_username.strip()
+        and isinstance(turn_credential, str)
+        and turn_credential.strip()
+    ):
+        ice_servers.append(
+            {
+                "urls": turn_urls,
+                "username": turn_username,
+                "credential": turn_credential,
+            }
+        )
+
+    return RTCConfiguration({"iceServers": ice_servers})
 
 
 class MonitoringSession:
@@ -212,6 +301,8 @@ st.set_page_config(
     page_icon="👁️",
     layout="wide",
 )
+
+rtc_configuration = _create_rtc_configuration()
 
 st.title("Blink Rate Monitor")
 st.caption("Live eye-blink monitoring with session metrics and downloadable results.")

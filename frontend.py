@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 """Streamlit interface for the live blink-monitoring backend."""
 
 import threading
@@ -6,6 +7,19 @@ from pathlib import Path
 
 import cv2
 import streamlit as st
+=======
+"""Streamlit interface for browser-based blink monitoring."""
+
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import av
+import cv2
+import streamlit as st
+from streamlit_webrtc import WebRtcMode, webrtc_streamer
+>>>>>>> clean-main
 
 from blink_detector import BlinkDetector
 from blink_rate import BlinkRateEngine
@@ -15,6 +29,7 @@ from main import draw_overlay
 
 
 OUTPUT_DIR = Path("output")
+<<<<<<< HEAD
 CSV_PATH = OUTPUT_DIR / "blink_data.csv"
 GRAPH_PATH = OUTPUT_DIR / "blink_rate_graph.png"
 
@@ -191,6 +206,178 @@ class MonitoringSession:
                     self._status = "Error"
                     previous_error = f"{self._error}; " if self._error else ""
                     self._error = previous_error + "; ".join(cleanup_errors)
+=======
+
+
+class MonitoringSession:
+    """Keep callback state consistent while WebRTC processes browser frames."""
+
+    def __init__(
+        self,
+        ear_threshold: float = 0.21,
+        min_closed_frames: int = 2,
+    ) -> None:
+        self.session_id = uuid.uuid4().hex
+        self.csv_path = OUTPUT_DIR / f"blink_data_{self.session_id}.csv"
+        self.graph_path = OUTPUT_DIR / f"blink_rate_graph_{self.session_id}.png"
+        self.ear_threshold = ear_threshold
+        self.min_closed_frames = min_closed_frames
+        self._lock = threading.Lock()
+        self._detector: BlinkDetector | None = None
+        self._engine: BlinkRateEngine | None = None
+        self._logger: BlinkCsvLogger | None = None
+        self._status = "Waiting for camera"
+        self._error: str | None = None
+        self._last_ear: float | None = None
+        self._last_metrics_log = 0.0
+        self._last_blink_at = 0.0
+        self._has_started = False
+        self._finished = False
+        self._csv_ready = False
+        self._graph_ready = False
+
+    def configure(self, ear_threshold: float, min_closed_frames: int) -> None:
+        with self._lock:
+            if not self._has_started and not self._finished:
+                self.ear_threshold = ear_threshold
+                self.min_closed_frames = min_closed_frames
+
+    @property
+    def has_started(self) -> bool:
+        with self._lock:
+            return self._has_started
+
+    @property
+    def is_finished(self) -> bool:
+        with self._lock:
+            return self._finished
+
+    def video_frame_callback(self, frame: av.VideoFrame) -> av.VideoFrame:
+        try:
+            image = frame.to_ndarray(format="bgr24")
+        except Exception as exc:
+            self._set_error(exc)
+            return frame
+
+        try:
+            with self._lock:
+                if self._finished or self._error is not None:
+                    return av.VideoFrame.from_ndarray(image, format="bgr24")
+
+                self._has_started = True
+                if self._detector is None:
+                    self._detector = BlinkDetector()
+                if self._engine is None:
+                    self._engine = BlinkRateEngine(
+                        self.ear_threshold,
+                        self.min_closed_frames,
+                    )
+
+                observation = self._detector.process(image)
+                self._last_ear = observation.ear if observation is not None else None
+                now = time.monotonic()
+                blink_detected = self._engine.update(self._last_ear, now)
+                metrics = self._engine.metrics(now)
+
+                if self._logger is None:
+                    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+                    self._logger = BlinkCsvLogger(self.csv_path)
+                    self._csv_ready = True
+                if blink_detected:
+                    self._logger.log(metrics, self._last_ear, "blink")
+                    self._last_blink_at = now
+                if metrics.elapsed_sec - self._last_metrics_log >= 1.0:
+                    self._logger.log(metrics, self._last_ear, "metrics")
+                    self._last_metrics_log = metrics.elapsed_sec
+
+                draw_overlay(
+                    image,
+                    observation,
+                    metrics.blink_count,
+                    blink_detected,
+                )
+                self._status = "Monitoring"
+        except Exception as exc:
+            self._set_error(exc)
+
+        return av.VideoFrame.from_ndarray(image, format="bgr24")
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            metrics = (
+                self._engine.metrics(time.monotonic())
+                if self._engine is not None
+                else None
+            )
+            return {
+                "status": self._status,
+                "error": self._error,
+                "blink_count": metrics.blink_count if metrics else 0,
+                "elapsed_sec": metrics.elapsed_sec if metrics else 0.0,
+                "blink_rate_bpm": metrics.blink_rate_bpm if metrics else 0.0,
+                "blink_recent": time.monotonic() - self._last_blink_at < 1.0,
+                "csv_ready": self._csv_ready,
+                "graph_ready": self._graph_ready,
+                "csv_path": self.csv_path,
+                "graph_path": self.graph_path,
+            }
+
+    def finish(self) -> None:
+        with self._lock:
+            if not self._has_started or self._finished:
+                return
+            self._finished = True
+            self._status = "Saving session data"
+            logger = self._logger
+            detector = self._detector
+            self._logger = None
+            self._detector = None
+
+            if logger is not None and self._engine is not None:
+                try:
+                    logger.log(
+                        self._engine.metrics(time.monotonic()),
+                        self._last_ear,
+                        "metrics",
+                    )
+                except Exception as exc:
+                    self._append_error(exc)
+                try:
+                    logger.close()
+                except Exception as exc:
+                    self._append_error(exc)
+
+        if detector is not None:
+            try:
+                detector.close()
+            except Exception as exc:
+                self._set_error(exc, "Detector cleanup failed")
+
+        if logger is not None:
+            try:
+                generate_graph(self.csv_path, self.graph_path)
+                with self._lock:
+                    self._graph_ready = True
+            except Exception as exc:
+                self._set_error(exc, "Graph generation failed")
+
+        with self._lock:
+            if self._error is None:
+                self._status = "Stopped"
+            else:
+                self._status = "Error"
+
+    def _append_error(self, exc: Exception, context: str | None = None) -> None:
+        message = f"{context}: {type(exc).__name__}: {exc}" if context else (
+            f"{type(exc).__name__}: {exc}"
+        )
+        self._error = f"{self._error}; {message}" if self._error else message
+
+    def _set_error(self, exc: Exception, context: str | None = None) -> None:
+        with self._lock:
+            self._append_error(exc, context)
+            self._status = "Error"
+>>>>>>> clean-main
 
 
 def format_duration(seconds: float) -> str:
@@ -211,12 +398,17 @@ st.set_page_config(
 st.title("Blink Rate Monitor")
 st.caption("Live eye-blink monitoring with session metrics and downloadable results.")
 
+<<<<<<< HEAD
 if "monitoring_session" not in st.session_state:
     st.session_state.monitoring_session = None
 
 with st.sidebar:
     st.subheader("Session settings")
     camera_index = st.number_input("Camera index", min_value=0, value=0, step=1)
+=======
+with st.sidebar:
+    st.subheader("Session settings")
+>>>>>>> clean-main
     ear_threshold = st.slider(
         "Eye-closure threshold (EAR)",
         min_value=0.10,
@@ -231,6 +423,7 @@ with st.sidebar:
         value=2,
         step=1,
     )
+<<<<<<< HEAD
     st.caption("Use camera index 0 for the default webcam.")
 
 current_session = st.session_state.monitoring_session
@@ -256,10 +449,37 @@ with stop_col:
     if st.button("Stop monitoring", disabled=not can_stop):
         current_session.stop()
         st.rerun()
+=======
+    st.caption("Allow camera access when your browser prompts.")
+
+if "monitoring_session" not in st.session_state:
+    st.session_state.monitoring_session = MonitoringSession(
+        float(ear_threshold),
+        int(min_closed_frames),
+    )
+
+session = st.session_state.monitoring_session
+session.configure(float(ear_threshold), int(min_closed_frames))
+
+if not session.is_finished:
+    webrtc_context = webrtc_streamer(
+        key=f"blink-monitor-{session.session_id}",
+        mode=WebRtcMode.SENDRECV,
+        video_frame_callback=session.video_frame_callback,
+        media_stream_constraints={"video": True, "audio": False},
+        async_processing=True,
+        rtc_configuration={
+            "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+        },
+    )
+else:
+    webrtc_context = None
+>>>>>>> clean-main
 
 
 @st.fragment(run_every="400ms")
 def live_monitor() -> None:
+<<<<<<< HEAD
     session = st.session_state.monitoring_session
     snapshot = session.snapshot() if session else None
 
@@ -276,6 +496,25 @@ def live_monitor() -> None:
     elif snapshot["status"] == "Stopped":
         st.info("Session stopped · Data saved")
     else:
+=======
+    context_state = getattr(webrtc_context, "state", None)
+    playing = bool(getattr(context_state, "playing", False))
+    if not playing and session.has_started and not session.is_finished:
+        session.finish()
+
+    snapshot = session.snapshot()
+    if snapshot["status"] == "Monitoring":
+        st.success("Camera connected · Monitoring")
+    elif snapshot["status"] == "Waiting for camera" and playing:
+        st.info("Connecting to camera…")
+    elif snapshot["status"] == "Waiting for camera":
+        st.info("Start the camera above to begin monitoring.")
+    elif snapshot["status"] == "Saving session data":
+        st.info("Saving session data…")
+    elif snapshot["status"] == "Stopped":
+        st.info("Session stopped · Data saved")
+    elif snapshot["status"] == "Error":
+>>>>>>> clean-main
         st.error(f"Session error: {snapshot['error']}")
 
     metric_columns = st.columns(3)
@@ -289,6 +528,7 @@ def live_monitor() -> None:
         format_duration(snapshot["elapsed_sec"]),
     )
 
+<<<<<<< HEAD
     preview_column, results_column = st.columns([1.5, 1])
     with preview_column:
         if snapshot["frame"] is not None:
@@ -335,6 +575,52 @@ def live_monitor() -> None:
 
     if snapshot["status"] == "Stopped":
         st.caption(f"Session files: `{CSV_PATH}` · `{GRAPH_PATH}`")
+=======
+    if snapshot["blink_recent"]:
+        st.warning("Blink detected")
+
+    results_column, graph_column = st.columns([1, 1.5])
+    with graph_column:
+        if snapshot["graph_ready"] and snapshot["graph_path"].is_file():
+            st.image(
+                str(snapshot["graph_path"]),
+                caption="Blink rate and cumulative blink count",
+                use_container_width=True,
+            )
+    with results_column:
+        if (
+            snapshot["csv_ready"]
+            and snapshot["status"] in ("Stopped", "Error")
+            and snapshot["csv_path"].is_file()
+        ):
+            st.download_button(
+                "Download session CSV",
+                data=snapshot["csv_path"].read_bytes(),
+                file_name="blink_data.csv",
+                mime="text/csv",
+                key=f"download-csv-{session.session_id}",
+            )
+        if snapshot["graph_ready"] and snapshot["graph_path"].is_file():
+            st.download_button(
+                "Download graph",
+                data=snapshot["graph_path"].read_bytes(),
+                file_name="blink_rate_graph.png",
+                mime="image/png",
+                key=f"download-graph-{session.session_id}",
+            )
+
+    if session.is_finished:
+        st.caption(
+            f"Session files: `{snapshot['csv_path']}` · "
+            f"`{snapshot['graph_path']}`"
+        )
+        if st.button("Start new session", type="primary"):
+            st.session_state.monitoring_session = MonitoringSession(
+                float(ear_threshold),
+                int(min_closed_frames),
+            )
+            st.rerun()
+>>>>>>> clean-main
 
 
 live_monitor()

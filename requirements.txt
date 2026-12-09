@@ -2,3 +2,6 @@ mediapipe==0.10.21
 opencv-contrib-python-headless==4.10.0.84
 matplotlib==3.9.4
 streamlit==1.41.1
+streamlit-webrtc==0.67.4       
+av
+pyarrow<20

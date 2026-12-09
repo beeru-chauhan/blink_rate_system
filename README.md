@@ -29,12 +29,25 @@ environment:
 .\.venv\Scripts\python.exe -m streamlit run frontend.py
 ```
 
+<<<<<<< HEAD
 Open the local URL printed by Streamlit. Use **Start monitoring** and
 **Stop monitoring** in the page; the live feed and metrics refresh while the
 camera runs. The UI displays the generated graph and provides CSV and graph
 downloads. Session files are saved in `output\blink_data.csv` and
 `output\blink_rate_graph.png`. The CSV contains blink-event and periodic
 metric rows; `blink_rate_bpm` is the cumulative session-average rate.
+=======
+Open the URL printed by Streamlit and allow camera access when prompted by your
+browser. Use the camera control to start and stop the live feed; the metrics
+refresh while it runs. The UI displays the generated graph and provides CSV and
+graph downloads. Each session is saved to uniquely named files in `output\`.
+The CSV contains blink-event and periodic metric rows; `blink_rate_bpm` is the
+cumulative session-average rate.
+
+The Streamlit interface captures video in the user's browser with WebRTC, so
+the server does not need a locally attached webcam. On networks that block
+direct WebRTC connections, a TURN server may also be required.
+>>>>>>> clean-main
 
 To run the standalone OpenCV window instead:
 
